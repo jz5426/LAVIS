@@ -126,9 +126,11 @@ class BertSelfAttention(nn.Module):
 
         self.query = nn.Linear(config.hidden_size, self.all_head_size)
         if is_cross_attention:
+            # when the layer matches the frequency
             self.key = nn.Linear(config.encoder_width, self.all_head_size)
             self.value = nn.Linear(config.encoder_width, self.all_head_size)
         else:
+            # when the layer is just self-attention
             self.key = nn.Linear(config.hidden_size, self.all_head_size)
             self.value = nn.Linear(config.hidden_size, self.all_head_size)
 
@@ -183,6 +185,8 @@ class BertSelfAttention(nn.Module):
         is_cross_attention = encoder_hidden_states is not None
 
         if is_cross_attention:
+            # NOTE: when doing cross-attention, the key and values are from the image encoder and the query 
+            # (either query tokens only or query+text tokens) will capture the relevant image tokens
             key_layer = self.transpose_for_scores(self.key(encoder_hidden_states))
             value_layer = self.transpose_for_scores(self.value(encoder_hidden_states))
             attention_mask = encoder_attention_mask
@@ -192,9 +196,13 @@ class BertSelfAttention(nn.Module):
             key_layer = torch.cat([past_key_value[0], key_layer], dim=2)
             value_layer = torch.cat([past_key_value[1], value_layer], dim=2)
         else:
+            # NOTE: in this case, the hidden_states could be unimodel or bidirectional (query+text tokens)
             key_layer = self.transpose_for_scores(self.key(hidden_states))
             value_layer = self.transpose_for_scores(self.value(hidden_states))
 
+        # NOTE: in this case, the hidden_states could be unimodel or bidirectional (query+text tokens)
+        # in the case of bidirectional, the self-attention means that (query+text tokens) attends (query+text tokens) instead of
+        # query attends (query+text tokens)
         mixed_query_layer = self.query(hidden_states)
 
         query_layer = self.transpose_for_scores(mixed_query_layer)
@@ -261,6 +269,7 @@ class BertSelfAttention(nn.Module):
         if head_mask is not None:
             attention_probs_dropped = attention_probs_dropped * head_mask
 
+        # NOTE: finished the self-attention procedure (weighted average of the value embeddings)
         context_layer = torch.matmul(attention_probs_dropped, value_layer)
 
         context_layer = context_layer.permute(0, 2, 1, 3).contiguous()
@@ -381,8 +390,12 @@ class BertLayer(nn.Module):
         self.config = config
         self.chunk_size_feed_forward = config.chunk_size_feed_forward
         self.seq_len_dim = 1
+
+        # A BASE SELF-ATTENTION LAYER FIRST
         self.attention = BertAttention(config)
         self.layer_num = layer_num
+
+        # AUTOMATICALLY ADD CROSS-ATTENTION MECHANISM EVERY cross_attention_freq TIME 
         if (
             self.config.add_cross_attention
             and layer_num % self.config.cross_attention_freq == 0
@@ -393,6 +406,8 @@ class BertLayer(nn.Module):
             self.has_cross_attention = True
         else:
             self.has_cross_attention = False
+
+        # FEEDFORWARD LAYER AFTER SELF-ATTENTION / CROSS ATTENTION
         self.intermediate = BertIntermediate(config)
         self.output = BertOutput(config)
 
@@ -442,6 +457,8 @@ class BertLayer(nn.Module):
                     output_attentions=output_attentions,
                 )
                 query_attention_output = cross_attention_outputs[0]
+
+                # NOTE: residual addition
                 outputs = (
                     outputs + cross_attention_outputs[1:-1]
                 )  # add cross attentions if we output attention weights
@@ -488,6 +505,8 @@ class BertEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
+        # NOTE: add the bert layer block (either module with cross-attention or module with self-attention only),
+        # they are more than just a single attention layer
         self.layer = nn.ModuleList(
             [BertLayer(config, i) for i in range(config.num_hidden_layers)]
         )
@@ -851,6 +870,7 @@ class BertModel(BertPreTrainedModel):
 
         # use_cache = use_cache if use_cache is not None else self.config.use_cache
 
+        # NOTE: this indicate the Qformer serve dual purposes
         if input_ids is None:
             assert (
                 query_embeds is not None

@@ -53,7 +53,7 @@ class Blip2Qformer(Blip2Base):
         num_query_token=32,
         cross_attention_freq=2,
         embed_dim=256,
-        max_txt_len=32,
+        max_txt_len=32, # NOTE THIS NEED TO BE CHANGED.
     ):
         super().__init__()
 
@@ -95,7 +95,8 @@ class Blip2Qformer(Blip2Base):
         image_atts = torch.ones(image_embeds.size()[:-1], dtype=torch.long).to(
             image.device
         )
-
+        
+        # allow query token to attend each image embeddings.
         query_tokens = self.query_tokens.expand(image_embeds.shape[0], -1, -1)
 
         query_output = self.Qformer.bert(
@@ -110,6 +111,7 @@ class Blip2Qformer(Blip2Base):
             self.vision_proj(query_output.last_hidden_state), dim=-1
         )
 
+        # NOTE: the text and image encoder share the same Qformer.
         text_tokens = self.tokenizer(
             text,
             padding="max_length",
@@ -166,7 +168,9 @@ class Blip2Qformer(Blip2Base):
             loss_t2i = -torch.sum(F.log_softmax(sim_t2i, dim=1)*sim_targets,dim=1).mean()
             loss_i2t = -torch.sum(F.log_softmax(sim_i2t, dim=1)*sim_targets,dim=1).mean()     
             loss_itc = (loss_t2i+loss_i2t)/2  
-        else:                     
+        else:               
+
+            # NOTE: contrastive learning between image and text.      
             loss_itc = (
                 F.cross_entropy(sim_i2t, targets, label_smoothing=0.1)
                 + F.cross_entropy(sim_t2i, targets, label_smoothing=0.1)
@@ -227,6 +231,9 @@ class Blip2Qformer(Blip2Base):
             image.device
         )
 
+        # NOTE: self.Qformer.bert is the BertModel() => BertEncoder() => BertLayer() in Qformer.py
+        # BertAttention() => BertSelfAttention() has cross-attention capability and self-attention only capability, toggle by the frequency
+        # 
         output_itm = self.Qformer.bert(
             text_ids_all,
             query_embeds=query_tokens_itm,
@@ -262,7 +269,7 @@ class Blip2Qformer(Blip2Base):
             attention_mask=attention_mask,
             past_key_values=query_output.past_key_values,
             return_dict=True,
-            labels=labels,
+            labels=labels, # NOTE: the caption tokens
         )
 
         loss_lm = lm_output.loss
